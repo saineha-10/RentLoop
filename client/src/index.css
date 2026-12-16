@@ -1,0 +1,77 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  /* Sage Green & Cream — final RentLoop brand palette */
+  --color-sage-700: #345544;
+  --color-sage-600: #426b58;
+  --color-sage-500: #54826c;
+  --color-sage-100: #dce8d9;
+  --color-sage-50: #eef4ea;
+  --color-cream: #faf8f1;
+  --color-cream-dark: #f3efe3;
+  --color-forest: #26352d;
+  --color-forest-light: #3c4f45;
+  --color-border-soft: #e2e8df;
+  --color-muted: #6b756e;
+
+  --font-sans: "Plus Jakarta Sans", "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --radius-card: 1rem;
+  --shadow-soft: 0 1px 3px rgba(38, 53, 45, 0.06), 0 4px 14px rgba(38, 53, 45, 0.05);
+  --shadow-lift: 0 6px 20px rgba(38, 53, 45, 0.10), 0 2px 6px rgba(38, 53, 45, 0.06);
+
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-fade-up: fadeUp 0.45s ease both;
+
+  @keyframes shimmer {
+    from { background-position: -400px 0; }
+    to { background-position: 400px 0; }
+  }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--color-cream);
+  color: var(--color-forest);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Visible keyboard focus everywhere (accessibility requirement) */
+:focus-visible {
+  outline: 2px solid var(--color-sage-600);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--color-sage-100);
+  color: var(--color-forest);
+}
+
+/* Skeleton shimmer surface */
+.skeleton {
+  background: linear-gradient(90deg, #eceadf 25%, #f5f2e7 50%, #eceadf 75%);
+  background-size: 800px 100%;
+  animation: var(--animate-shimmer);
+}
+
+/* Hide scrollbars for chip rails while keeping scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
