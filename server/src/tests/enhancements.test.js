@@ -144,4 +144,96 @@ describe('Extensions, overdue, notifications, analytics, recommendations', () =>
     const recs = res.body.data.recommendations
     expect(recs.some((i) => i.title === 'Alt Drill')).toBe(true)
   })
+
+  test('extension approval concurrency: concurrent approval vs overlapping booking → at most one wins', async () => {
+    const { ownerAgent, renterAgent, item, bookingId } = await setupActive()
+    const req = await renterAgent.post(`/api/bookings/${bookingId}/extend-request`).send({
+      newEndDateTime: futureISO(6),
+    })
+    expect(req.status).toBe(201)
+
+    const other = await makeAgent()
+    await registerUser(other, { email: 'race@example.com' })
+
+    const [approveRes, newBookingRes] = await Promise.all([
+      ownerAgent.patch(`/api/bookings/${bookingId}/approve-extension`),
+      other.post('/api/bookings').send({
+        itemId: item._id,
+        startDateTime: futureISO(4),
+        endDateTime: futureISO(7),
+      }),
+    ])
+
+    const successes = [approveRes.status === 200, newBookingRes.status === 201].filter(Boolean)
+    const conflicts = [approveRes.status === 409, newBookingRes.status === 409].filter(Boolean)
+    expect(successes).toHaveLength(1)
+    expect(conflicts).toHaveLength(1)
+  })
+
+  test('upcoming pickup and return reminders within 24h are created once (deduped)', async () => {
+    const ownerAgent = await makeAgent()
+    await registerUser(ownerAgent, { email: 'remowner@example.com' })
+    const { item } = await createItem(ownerAgent)
+    const renterAgent = await makeAgent()
+    await registerUser(renterAgent, { email: 'remrenter@example.com' })
+
+    // Confirmed booking starting in 10h → pickup.upcoming
+    const b1 = await renterAgent.post('/api/bookings').send({
+      itemId: item._id,
+      startDateTime: futureISO(10),
+      endDateTime: futureISO(12),
+    })
+    await ownerAgent.patch(`/api/bookings/${b1.body.data.booking._id}/confirm`)
+
+    // Active booking ending in 18h → return.upcoming
+    const b2 = await renterAgent.post('/api/bookings').send({
+      itemId: item._id,
+      startDateTime: futureISO(14),
+      endDateTime: futureISO(18),
+    })
+    const b2Id = b2.body.data.booking._id
+    const c2 = await ownerAgent.patch(`/api/bookings/${b2Id}/confirm`)
+    await renterAgent
+      .post(`/api/bookings/${b2Id}/verify-pickup`)
+      .send({ otp: c2.body.data.pickupCode })
+
+    const first = await renterAgent.get('/api/notifications')
+    expect(first.status).toBe(200)
+    const types = first.body.data.notifications.map((n) => n.type)
+    expect(types.filter((t) => t === 'pickup.upcoming')).toHaveLength(1)
+    expect(types.filter((t) => t === 'return.upcoming')).toHaveLength(1)
+
+    // Second poll must not duplicate reminders
+    const second = await renterAgent.get('/api/notifications')
+    const types2 = second.body.data.notifications.map((n) => n.type)
+    expect(types2.filter((t) => t === 'pickup.upcoming')).toHaveLength(1)
+    expect(types2.filter((t) => t === 'return.upcoming')).toHaveLength(1)
+  })
+
+  test('analytics authorization, statusDistribution, utilization, and date filtering', async () => {
+    const guest = await makeAgent()
+    expect((await guest.get('/api/analytics/owner')).status).toBe(401)
+
+    const { ownerAgent, bookingId, returnCode } = await setupActive()
+    await ownerAgent.post(`/api/bookings/${bookingId}/verify-return`).send({ otp: returnCode })
+
+    // Another user cannot see owner's analytics
+    const otherOwner = await makeAgent()
+    await registerUser(otherOwner, { email: 'otheranalytics@example.com' })
+    const otherRes = await otherOwner.get('/api/analytics/owner')
+    expect(otherRes.status).toBe(200)
+    expect(otherRes.body.data.totalListings).toBe(0)
+    expect(otherRes.body.data.estimatedEarningsPaise).toBe(0)
+
+    const res = await ownerAgent.get(
+      `/api/analytics/owner?from=${encodeURIComponent(futureISO(0))}&to=${encodeURIComponent(futureISO(10))}`,
+    )
+    expect(res.status).toBe(200)
+    const a = res.body.data
+    expect(a.statusDistribution).toEqual(expect.arrayContaining([{ status: 'completed', count: 1 }]))
+    expect(a.bookedHours).toBeGreaterThan(0)
+    expect(a.availableHours).toBeGreaterThan(0)
+    expect(a.utilizationPercent).toBeGreaterThan(0)
+    expect(a.utilizationPercent).toBeLessThanOrEqual(100)
+  })
 })

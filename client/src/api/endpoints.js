@@ -6,11 +6,14 @@ export const authApi = {
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
   csrf: () => api.get('/csrf-token'),
+  forgotPassword: (payload) => api.post('/auth/forgot-password', payload),
+  resetPassword: (payload) => api.post('/auth/reset-password', payload),
 }
 
 export const userApi = {
   me: () => api.get('/users/me'),
   updateMe: (payload) => api.patch('/users/me', payload),
+  changePassword: (payload) => api.patch('/users/me/password', payload),
 }
 
 export const itemApi = {
@@ -41,6 +44,13 @@ export const bookingApi = {
   recommendations: (id) => api.get(`/bookings/${id}/recommendations`),
 }
 
+export const reviewApi = {
+  listForItem: (itemId, params) => api.get(`/items/${itemId}/reviews`, { params }),
+  createForBooking: (bookingId, payload) => api.post(`/bookings/${bookingId}/review`, payload),
+  update: (id, payload) => api.patch(`/reviews/${id}`, payload),
+  remove: (id) => api.delete(`/reviews/${id}`),
+}
+
 export const uploadApi = {
   // Multipart upload. `files`: File[] (max 6). `kind`: 'items' | 'avatars'.
   // onProgress(percent) fires per request; signal cancels the upload.
@@ -65,4 +75,9 @@ export const notificationApi = {
 
 export const analyticsApi = {
   owner: (params) => api.get('/analytics/owner', { params }),
+}
+
+export const locationApi = {
+  search: (q) => api.get('/location/search', { params: { q } }),
+  reverse: (lat, lng) => api.get('/location/reverse', { params: { lat, lng } }),
 }

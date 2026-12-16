@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, BadgeCheck, CalendarRange, Clock3, MapPin, ShieldCheck, Wallet } from 'lucide-react'
-import { bookingApi, itemApi } from '../api/endpoints.js'
+import { bookingApi, itemApi, reviewApi } from '../api/endpoints.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import BookingForm from '../components/BookingForm.jsx'
 import AvailabilityCalendar from '../components/AvailabilityCalendar.jsx'
 import ItemCard from '../components/ItemCard.jsx'
 import Avatar from '../components/Avatar.jsx'
 import StatusBadge from '../components/StatusBadge.jsx'
+import { RatingSummary } from '../components/RatingStars.jsx'
+import ReviewList from '../components/ReviewList.jsx'
 import { formatPaise } from '../utils/date.js'
 
 export default function ItemDetail() {
@@ -19,14 +21,43 @@ export default function ItemDetail() {
   const [bookings, setBookings] = useState([])
   const [recommendations, setRecommendations] = useState([])
   const [activeImage, setActiveImage] = useState(0)
+  const [reviews, setReviews] = useState([])
+  const [reviewPagination, setReviewPagination] = useState(null)
+  const [reviewsLoading, setReviewsLoading] = useState(true)
+  const [reviewsLoadingMore, setReviewsLoadingMore] = useState(false)
+  const [reviewsError, setReviewsError] = useState('')
+
+  async function loadReviews(page = 1, { append = false } = {}) {
+    if (append) setReviewsLoadingMore(true)
+    else setReviewsLoading(true)
+    setReviewsError('')
+    try {
+      const res = await reviewApi.listForItem(id, { page, limit: 10 })
+      const data = res.data.data || {}
+      const nextReviews = Array.isArray(data.reviews) ? data.reviews : []
+      setReviews((current) => (append ? [...current, ...nextReviews] : nextReviews))
+      setReviewPagination(data.pagination || null)
+      if (data.ratingSummary) {
+        setItem((current) => (current ? { ...current, ratingSummary: data.ratingSummary } : current))
+      }
+    } catch (err) {
+      setReviewsError(err.message || 'Failed to load reviews')
+    } finally {
+      setReviewsLoading(false)
+      setReviewsLoadingMore(false)
+    }
+  }
 
   async function load() {
     setLoading(true)
     setError('')
     setActiveImage(0)
+    setReviews([])
+    setReviewPagination(null)
     try {
       const res = await itemApi.get(id)
       setItem(res.data.data.item || res.data.data)
+      await loadReviews()
       try {
         const bRes = await bookingApi.list()
         const all = bRes.data.data?.bookings || bRes.data.data || []
@@ -140,6 +171,7 @@ export default function ItemDetail() {
 
             <div className="space-y-3 p-5">
               <h1 className="text-2xl font-extrabold tracking-tight text-forest">{item.title}</h1>
+              <RatingSummary summary={item.ratingSummary} size="lg" className="text-sm" />
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted">
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="h-4 w-4 text-sage-600" aria-hidden="true" /> {item.location}
@@ -151,6 +183,7 @@ export default function ItemDetail() {
                   <span className="inline-flex items-center gap-1.5">
                     <Avatar user={ownerObj} size="sm" className="h-6 w-6 text-[10px]" />
                     <BadgeCheck className="h-4 w-4 text-sage-600" aria-hidden="true" /> {ownerObj.name}
+                    <RatingSummary summary={ownerObj.ratingSummary} showEmpty={false} />
                   </span>
                 )}
               </div>
@@ -187,6 +220,24 @@ export default function ItemDetail() {
             </h2>
             <AvailabilityCalendar bookings={bookings} />
           </div>
+
+          <section className="space-y-4 rounded-card border border-border-soft bg-white p-5 shadow-soft" aria-labelledby="item-reviews-heading">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 id="item-reviews-heading" className="font-bold text-forest">Customer reviews</h2>
+                <p className="mt-1 text-sm text-muted">Reviews are written only by verified renters after return.</p>
+              </div>
+              <RatingSummary summary={item.ratingSummary} size="lg" />
+            </div>
+            <ReviewList
+              reviews={reviews}
+              loading={reviewsLoading}
+              error={reviewsError}
+              hasMore={Boolean(reviewPagination && reviewPagination.page < reviewPagination.totalPages)}
+              loadingMore={reviewsLoadingMore}
+              onLoadMore={() => loadReviews((reviewPagination?.page || 1) + 1, { append: true })}
+            />
+          </section>
 
           {recommendations.length > 0 && (
             <div className="space-y-3 rounded-card border border-border-soft bg-white p-5 shadow-soft">

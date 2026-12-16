@@ -20,15 +20,19 @@ function Field({ label, children }) {
 }
 
 export default function ItemList() {
-  const [searchParams] = useSearchParams()
-  const [q, setQ] = useState(searchParams.get('q') || '')
-  const [category, setCategory] = useState(searchParams.get('category') || '')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlQ = searchParams.get('q') || ''
+  const urlCategory = searchParams.get('category') || ''
+  const urlSort = searchParams.get('sort') || ''
+
+  const [q, setQ] = useState(urlQ)
+  const [category, setCategory] = useState(urlCategory)
   const [locationFilter, setLocationFilter] = useState('')
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [availableFrom, setAvailableFrom] = useState('')
   const [availableTo, setAvailableTo] = useState('')
-  const [sort, setSort] = useState(searchParams.get('sort') || '')
+  const [sort, setSort] = useState(urlSort)
   const [page, setPage] = useState(1)
   const [showFilters, setShowFilters] = useState(false)
 
@@ -36,6 +40,21 @@ export default function ItemList() {
   const [pagination, setPagination] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  // Keep filter state in sync when URL search params change (CategoryChips,
+  // SearchBar, header/footer links, or browser back/forward navigation).
+  useEffect(() => {
+    setQ(urlQ)
+    setCategory(urlCategory)
+    setSort(urlSort)
+  }, [urlQ, urlCategory, urlSort])
+
+  function updateSearchParam(key, value) {
+    const next = new URLSearchParams(searchParams)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setSearchParams(next, { replace: true })
+  }
 
   async function load(p = page, filters) {
     setLoading(true)
@@ -82,6 +101,9 @@ export default function ItemList() {
     setAvailableFrom('')
     setAvailableTo('')
     setSort('')
+    if (searchParams.toString()) {
+      setSearchParams({}, { replace: true })
+    }
   }
 
   const totalPages = pagination?.totalPages || 1
@@ -90,16 +112,39 @@ export default function ItemList() {
   const filterFields = (
     <>
       <Field label="Search">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Title or description" className={inputCls} />
+        <input
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value)
+            updateSearchParam('q', e.target.value)
+          }}
+          placeholder="Title or description"
+          className={inputCls}
+        />
       </Field>
       <Field label="Category">
-        <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="e.g. Tools" className={inputCls} />
+        <input
+          value={category}
+          onChange={(e) => {
+            setCategory(e.target.value)
+            updateSearchParam('category', e.target.value)
+          }}
+          placeholder="e.g. Tools"
+          className={inputCls}
+        />
       </Field>
       <Field label="Location">
         <input value={locationFilter} onChange={(e) => setLocationFilter(e.target.value)} placeholder="City / area" className={inputCls} />
       </Field>
       <Field label="Sort">
-        <select value={sort} onChange={(e) => setSort(e.target.value)} className={inputCls}>
+        <select
+          value={sort}
+          onChange={(e) => {
+            setSort(e.target.value)
+            updateSearchParam('sort', e.target.value)
+          }}
+          className={inputCls}
+        >
           <option value="">Newest</option>
           <option value="priceAsc">Price: low → high</option>
           <option value="priceDesc">Price: high → low</option>

@@ -1,4 +1,5 @@
 const cloudinary = require('cloudinary').v2
+const env = require('../config/env')
 const { setupDB, teardownDB, clearDB, createItem } = require('./helpers')
 const uploadService = require('../services/uploadService')
 const Item = require('../models/Item')
@@ -24,55 +25,67 @@ function textBuffer() {
   return Buffer.from('this is definitely not an image, just renamed to .jpg')
 }
 
+const originalCloudinary = { ...env.cloudinary }
+const originalFetch = global.fetch
+
 let uploadCalls
 let destroyCalls
 let resourcesResult
 
+function installMocks() {
+  global.fetch = jest.fn(async (url, options = {}) => {
+    const form = options.body
+    const folder = typeof form?.get === 'function' ? form.get('folder') : 'rentloop/test/unknown/items'
+    const format = typeof form?.get === 'function' ? form.get('format') || 'jpg' : 'jpg'
+    uploadCalls.push({ url, method: options.method, folder, format })
+    const n = uploadCalls.length
+    const publicId = `${folder}/img${n}`
+    const payload = JSON.stringify({
+      secure_url: `https://res.cloudinary.com/demo/image/upload/v1/${publicId}.${format}`,
+      public_id: publicId,
+    })
+    return {
+      ok: true,
+      status: 200,
+      text: async () => payload,
+    }
+  })
+
+  cloudinary.api.delete_resources = jest.fn(async (ids) => {
+    destroyCalls.push(ids)
+    const deleted = {}
+    ;(ids || []).forEach((id) => {
+      deleted[id] = 'deleted'
+    })
+    return { deleted }
+  })
+
+  cloudinary.api.resources = jest.fn(async () => resourcesResult)
+}
+
 beforeAll(async () => {
   await setupDB()
-  // Mock the Cloudinary SDK: no network, no real credentials.
   uploadCalls = []
   destroyCalls = []
   resourcesResult = { resources: [] }
-  cloudinary.uploader.upload = jest.fn(async (dataUri, opts) => {
-    uploadCalls.push({ dataUri, opts })
-    const n = uploadCalls.length
-    return {
-      secure_url: `https://res.cloudinary.com/demo/image/upload/v1/${opts.folder}/img${n}.jpg`,
-      public_id: `${opts.folder}/img${n}`,
-    }
-  })
-  cloudinary.uploader.destroy = jest.fn(async (ids) => {
-    destroyCalls.push(ids)
-    return { result: 'ok' }
-  })
-  cloudinary.api.resources = jest.fn(async () => resourcesResult)
+  installMocks()
 })
 
 afterAll(async () => {
+  env.cloudinary = originalCloudinary
+  global.fetch = originalFetch
   await teardownDB()
 })
 
 beforeEach(async () => {
   await clearDB()
+  // Isolate tests from real server/.env Cloudinary credentials by default.
+  env.cloudinary = { cloudName: null, apiKey: null, apiSecret: null, configured: false }
   uploadCalls.length = 0
   destroyCalls.length = 0
   resourcesResult = { resources: [] }
   jest.clearAllMocks()
-  // uploadImages clears mocks between calls; restore implementations.
-  cloudinary.uploader.upload = jest.fn(async (dataUri, opts) => {
-    uploadCalls.push({ dataUri, opts })
-    const n = uploadCalls.length
-    return {
-      secure_url: `https://res.cloudinary.com/demo/image/upload/v1/${opts.folder}/img${n}.jpg`,
-      public_id: `${opts.folder}/img${n}`,
-    }
-  })
-  cloudinary.uploader.destroy = jest.fn(async (ids) => {
-    destroyCalls.push(ids)
-    return { result: 'ok' }
-  })
-  cloudinary.api.resources = jest.fn(async () => resourcesResult)
+  installMocks()
 })
 
 describe('image sniffing (actual content, not declared MIME)', () => {
@@ -95,7 +108,7 @@ describe('POST /api/uploads/images', () => {
   it('returns 503 UPLOADS_NOT_CONFIGURED when Cloudinary is not configured', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'carol@example.com' })
-    const { agent: carol } = await helpers.loginUser('carol@example.com', 'password123')
+    const { agent: carol } = await helpers.loginUser('carol@example.com', 'Password123!')
 
     const res = await carol.raw
       .post('/api/uploads/images')
@@ -104,7 +117,7 @@ describe('POST /api/uploads/images', () => {
 
     expect(res.status).toBe(503)
     expect(res.body.error.code).toBe('UPLOADS_NOT_CONFIGURED')
-    expect(cloudinary.uploader.upload).not.toHaveBeenCalled()
+    expect(global.fetch).not.toHaveBeenCalled()
   })
 
   it('requires authentication', async () => {
@@ -119,22 +132,18 @@ describe('POST /api/uploads/images', () => {
 })
 
 describe('upload validation with Cloudinary configured (mocked)', () => {
-  let savedCloudinary
-
   beforeEach(() => {
-    savedCloudinary = { ...require('../config/env').cloudinary }
-    const env = require('../config/env')
-    env.cloudinary = { cloudName: 'demo', apiKey: 'k', apiSecret: 's', configured: true }
+    env.cloudinary = { cloudName: 'demo', apiKey: 'test-key', apiSecret: 'test-secret', configured: true }
   })
 
   afterEach(() => {
-    require('../config/env').cloudinary = savedCloudinary
+    env.cloudinary = { cloudName: null, apiKey: null, apiSecret: null, configured: false }
   })
 
   it('uploads a real JPEG and returns its URL in the user namespace', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'dana@example.com' })
-    const { agent, res: loginRes } = await helpers.loginUser('dana@example.com', 'password123')
+    const { agent, res: loginRes } = await helpers.loginUser('dana@example.com', 'Password123!')
     expect(loginRes.status).toBe(200)
     const userId = loginRes.body.data.user._id
 
@@ -146,15 +155,15 @@ describe('upload validation with Cloudinary configured (mocked)', () => {
     expect(res.status).toBe(201)
     expect(res.body.data.urls).toHaveLength(1)
     expect(res.body.data.urls[0]).toContain(`rentloop/test/${userId}/items/`)
-    expect(cloudinary.uploader.upload).toHaveBeenCalledTimes(1)
-    const sentOpts = cloudinary.uploader.upload.mock.calls[0][1]
-    expect(sentOpts.folder).toBe(`rentloop/test/${userId}/items`)
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(uploadCalls[0].url).toBe('https://api.cloudinary.com/v1_1/demo/image/upload')
+    expect(uploadCalls[0].folder).toBe(`rentloop/test/${userId}/items`)
   })
 
   it('rejects spoofed content (text bytes, image/jpeg MIME)', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'erin@example.com' })
-    const { agent } = await helpers.loginUser('erin@example.com', 'password123')
+    const { agent } = await helpers.loginUser('erin@example.com', 'Password123!')
 
     const res = await agent.raw
       .post('/api/uploads/images')
@@ -163,13 +172,13 @@ describe('upload validation with Cloudinary configured (mocked)', () => {
 
     expect(res.status).toBe(400)
     expect(res.body.error.code).toBe('VALIDATION_ERROR')
-    expect(cloudinary.uploader.upload).not.toHaveBeenCalled()
+    expect(global.fetch).not.toHaveBeenCalled()
   })
 
   it('rejects a file over 5MB', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'frank@example.com' })
-    const { agent } = await helpers.loginUser('frank@example.com', 'password123')
+    const { agent } = await helpers.loginUser('frank@example.com', 'Password123!')
 
     const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(5 * 1024 * 1024, 0x44)])
     const res = await agent.raw
@@ -184,7 +193,7 @@ describe('upload validation with Cloudinary configured (mocked)', () => {
   it('orphan sweep destroys only stale, unreferenced assets in our env prefix', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'grace@example.com' })
-    const { agent, res: loginRes } = await helpers.loginUser('grace@example.com', 'password123')
+    const { agent, res: loginRes } = await helpers.loginUser('grace@example.com', 'Password123!')
     const userId = loginRes.body.data.user._id
 
     // A referenced image (saved on a real item) must survive the sweep.
@@ -234,7 +243,7 @@ describe('upload validation with Cloudinary configured (mocked)', () => {
   it('never deletes an image still referenced by another record', async () => {
     const helpers = require('./helpers')
     await helpers.registerUser(await helpers.makeAgent(), { email: 'heidi@example.com' })
-    const { agent, res: loginRes } = await helpers.loginUser('heidi@example.com', 'password123')
+    const { agent, res: loginRes } = await helpers.loginUser('heidi@example.com', 'Password123!')
     // Upload configured + mocked: give the service a real-looking owned URL.
     const ownedUrl =
       'https://res.cloudinary.com/demo/image/upload/v1/' +

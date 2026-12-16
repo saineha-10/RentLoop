@@ -1,6 +1,7 @@
 const express = require('express')
 const { body, param } = require('express-validator')
 const bookingController = require('../controllers/bookingController')
+const reviewController = require('../controllers/reviewController')
 const authenticate = require('../middleware/authenticate')
 const validate = require('../middleware/validate')
 const { verifyLimiter } = require('../middleware/rateLimiter')
@@ -26,6 +27,18 @@ router.post(
 
 router.get('/', authenticate, bookingController.list)
 router.get('/:id', authenticate, idParam, validate, bookingController.getOne)
+
+router.post(
+  '/:id/review',
+  authenticate,
+  [
+    ...idParam,
+    body('rating').isInt({ min: 1, max: 5 }).toInt().withMessage('rating must be an integer from 1 to 5'),
+    body('comment').trim().isLength({ min: 1, max: 1000 }).withMessage('comment must be between 1 and 1000 characters'),
+  ],
+  validate,
+  reviewController.createForBooking,
+)
 
 router.patch('/:id/confirm', authenticate, idParam, validate, bookingController.confirm)
 router.patch('/:id/reject', authenticate, idParam, validate, bookingController.reject)

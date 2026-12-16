@@ -18,6 +18,9 @@ async function authenticate(req, res, next) {
     const userId = payload.sub || payload.id || payload._id
     const user = await User.findById(userId)
     if (!user) throw AppError.unauthorized('User no longer exists')
+    if ((payload.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+      throw AppError.unauthorized('Session expired. Please log in again.')
+    }
     req.user = user
     req.userId = String(user._id)
     return next()
@@ -40,8 +43,12 @@ function optionalAuth(req, res, next) {
     const userId = payload.sub || payload.id || payload._id
     User.findById(userId)
       .then((user) => {
-        req.user = user || null
-        if (user) req.userId = String(user._id)
+        if (user && (payload.tv ?? 0) === (user.tokenVersion ?? 0)) {
+          req.user = user
+          req.userId = String(user._id)
+        } else {
+          req.user = null
+        }
         next()
       })
       .catch(() => {

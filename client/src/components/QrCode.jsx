@@ -1,13 +1,13 @@
 import { QRCodeSVG } from 'qrcode.react'
 
-export default function QrCode({ value, size = 160 }) {
+export default function QrCode({ value, size = 148 }) {
   if (!value) return null
   return (
     <div className="inline-flex flex-col items-center gap-2">
-      <div className="bg-white p-2 rounded-lg border border-slate-200">
-        <QRCodeSVG value={String(value)} size={size} />
+      <div className="rounded-card border border-border-soft bg-white p-2.5 shadow-soft">
+        <QRCodeSVG value={String(value)} size={size} fgColor="#26352d" bgColor="#ffffff" />
       </div>
-      <span className="text-xs text-slate-500">Scan or enter the code manually</span>
+      <span className="text-xs font-medium text-muted">Scan or enter the code manually</span>
     </div>
   )
 }

@@ -6,6 +6,7 @@ const { computeSmartPrice, computeLateFee, billableHours } = require('./pricingS
 const { hasConflict } = require('./availabilityService')
 const { generateCode, hashCode, compareCode } = require('../utils/codes')
 const { createNotification } = require('./notificationService')
+const reviewService = require('./reviewService')
 const AppError = require('../utils/AppError')
 
 const MAX_CODE_ATTEMPTS = 5
@@ -191,9 +192,10 @@ function participantIds(booking) {
 
 async function getBookingForUser(bookingId, userId) {
   const booking = await Booking.findById(bookingId)
+    .select('+returnCodeUsedAt')
     .populate('item')
-    .populate('renter', 'name profilePhotoUrl userId email')
-    .populate('owner', 'name profilePhotoUrl userId email')
+    .populate('renter', 'name profilePhotoUrl userId email phoneNumber')
+    .populate('owner', 'name profilePhotoUrl userId email phoneNumber')
   if (!booking) throw AppError.notFound('Booking not found')
   const { renterId, ownerId } = participantIds(booking)
   // Owner may only be known via the item if denormalised field is missing (legacy docs)
@@ -204,8 +206,9 @@ async function getBookingForUser(bookingId, userId) {
   return booking
 }
 
-function toBookingResponse(booking, userId) {
+function toBookingResponse(booking, userId, review) {
   const obj = typeof booking.toObject === 'function' ? booking.toObject() : { ...booking }
+  const verifiedCompletedRental = obj.status === 'completed' && Boolean(obj.returnCodeUsedAt)
   // Never leak code hashes / secrets
   delete obj.pickupCodeHash
   delete obj.returnCodeHash
@@ -219,6 +222,12 @@ function toBookingResponse(booking, userId) {
   const isParticipant = String(userId) === renterId || String(userId) === (ownerId || itemOwnerId)
   const showMeetup = isParticipant && ['confirmed', 'active', 'completed'].includes(obj.status)
 
+  if (!showMeetup) {
+    if (obj.renter && typeof obj.renter === 'object') delete obj.renter.phoneNumber
+    if (obj.owner && typeof obj.owner === 'object') delete obj.owner.phoneNumber
+    if (obj.item?.owner && typeof obj.item.owner === 'object') delete obj.item.owner.phoneNumber
+  }
+
   if (obj.item && typeof obj.item === 'object') {
     if (!showMeetup) {
       delete obj.item.pickupAddress
@@ -231,6 +240,8 @@ function toBookingResponse(booking, userId) {
       nearbyLandmark: obj.item.nearbyLandmark,
       renterName: obj.renter?.name,
       ownerName: obj.owner?.name || obj.item.owner?.name,
+      renterPhone: obj.renter?.phoneNumber || undefined,
+      ownerPhone: obj.owner?.phoneNumber || obj.item.owner?.phoneNumber || undefined,
       mapsUrl:
         obj.item.coordinates?.lat != null && obj.item.coordinates?.lng != null
           ? `https://www.google.com/maps/search/?api=1&query=${obj.item.coordinates.lat},${obj.item.coordinates.lng}`
@@ -238,6 +249,10 @@ function toBookingResponse(booking, userId) {
     }
   }
   obj.finalTotalPaise = (obj.totalPricePaise || 0) + (obj.lateFeePaise || 0)
+  if (obj.status === 'completed') {
+    obj.review = review || null
+    obj.reviewEligible = Boolean(verifiedCompletedRental && String(userId) === renterId && !review)
+  }
   return obj
 }
 
@@ -247,6 +262,7 @@ async function listBookingsForUser(userId, { status } = {}) {
   }
   if (status) filter.status = status
   const bookings = await Booking.find(filter)
+    .select('+returnCodeUsedAt')
     .populate('item', 'title images location owner')
     .populate('renter', 'name userId')
     .populate('owner', 'name userId')
@@ -520,31 +536,19 @@ async function getPendingExtension(bookingId) {
   return ExtensionRequest.findOne({ booking: bookingId, status: 'pending' }).sort({ createdAt: -1 })
 }
 
-async function approveExtension(bookingId, ownerId) {
-  const booking = await Booking.findById(bookingId)
-  if (!booking) throw AppError.notFound('Booking not found')
-  const item = await Item.findById(booking.item)
-  if (!item) throw AppError.notFound('Item not found')
-  const effectiveOwner = booking.owner || item.owner
-  if (String(effectiveOwner) !== String(ownerId)) throw AppError.forbidden('Only the owner can approve extensions')
-  if (booking.status !== 'active') throw AppError.conflict('Booking is not active')
-
-  const ext = await getPendingExtension(bookingId)
-  if (!ext) throw AppError.notFound('No pending extension request')
-
-  // Atomic extension claim + overlap recheck (excluding this booking)
+async function applyExtensionApproval({ booking, ext, session }) {
   const claimed = await ExtensionRequest.findOneAndUpdate(
     { _id: ext._id, status: 'pending', version: ext.version },
     { $set: { status: 'approved' }, $inc: { version: 1 } },
-    { new: true },
+    { new: true, ...(session ? { session } : {}) },
   )
   if (!claimed) throw AppError.conflict('Extension was already decided')
 
   const conflict = await hasConflict(booking.item, booking.endDateTime, claimed.requestedEndDateTime, {
-    excludeBookingId: bookingId,
+    excludeBookingId: booking._id,
+    ...(session ? { session } : {}),
   })
   if (conflict) {
-    await ExtensionRequest.findByIdAndUpdate(claimed._id, { $set: { status: 'rejected' } })
     throw AppError.conflict('Extension conflicts with another booking')
   }
 
@@ -556,8 +560,8 @@ async function approveExtension(bookingId, ownerId) {
   })
   const returnExpiresAt = new Date(new Date(claimed.requestedEndDateTime).getTime() + 24 * 3600000)
 
-  const updated = await Booking.findByIdAndUpdate(
-    bookingId,
+  const updated = await Booking.findOneAndUpdate(
+    { _id: booking._id, status: 'active', version: booking.version },
     {
       $set: {
         endDateTime: claimed.requestedEndDateTime,
@@ -567,16 +571,100 @@ async function approveExtension(bookingId, ownerId) {
       },
       $inc: { version: 1 },
     },
-    { new: true },
+    { new: true, ...(session ? { session } : {}) },
   )
+  if (!updated) throw AppError.conflict('Booking state changed concurrently')
 
-  await createNotification({
-    user: booking.renter,
-    type: 'extension.approved',
-    message: `Extension approved until ${claimed.requestedEndDateTime.toISOString()}`,
-    dedupeKey: `extension.approved:${claimed._id}`,
-  })
   return { booking: updated, extension: claimed }
+}
+
+async function approveExtensionSerialised(bookingId, ownerId) {
+  for (let i = 0; i < 10; i += 1) {
+    const booking = await Booking.findById(bookingId)
+    if (!booking) throw AppError.notFound('Booking not found')
+    const item = await Item.findById(booking.item)
+    if (!item) throw AppError.notFound('Item not found')
+    const effectiveOwner = booking.owner || item.owner
+    if (String(effectiveOwner) !== String(ownerId)) throw AppError.forbidden('Only the owner can approve extensions')
+    if (booking.status !== 'active') throw AppError.conflict('Booking is not active')
+
+    const ext = await getPendingExtension(bookingId)
+    if (!ext) throw AppError.notFound('No pending extension request')
+
+    const bump = await Item.updateOne(
+      { _id: item._id, bookingVersion: item.bookingVersion },
+      { $inc: { bookingVersion: 1 } },
+    )
+    if (!bump || bump.modifiedCount !== 1) continue
+
+    const result = await applyExtensionApproval({ booking, ext })
+    await createNotification({
+      user: booking.renter,
+      type: 'extension.approved',
+      message: `Extension approved until ${result.extension.requestedEndDateTime.toISOString()}`,
+      dedupeKey: `extension.approved:${result.extension._id}`,
+    })
+    return result
+  }
+  throw AppError.conflict('Concurrent modification, please retry')
+}
+
+async function approveExtension(bookingId, ownerId) {
+  let lastError
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const session = await mongoose.startSession()
+    try {
+      session.startTransaction()
+
+      const booking = await Booking.findById(bookingId).session(session)
+      if (!booking) throw AppError.notFound('Booking not found')
+      const item = await Item.findById(booking.item).session(session)
+      if (!item) throw AppError.notFound('Item not found')
+      const effectiveOwner = booking.owner || item.owner
+      if (String(effectiveOwner) !== String(ownerId)) throw AppError.forbidden('Only the owner can approve extensions')
+      if (booking.status !== 'active') throw AppError.conflict('Booking is not active')
+
+      const ext = await ExtensionRequest.findOne({ booking: bookingId, status: 'pending' })
+        .sort({ createdAt: -1 })
+        .session(session)
+      if (!ext) throw AppError.notFound('No pending extension request')
+
+      const bump = await Item.updateOne(
+        { _id: item._id, bookingVersion: item.bookingVersion },
+        { $inc: { bookingVersion: 1 } },
+        { session },
+      )
+      if (!bump || bump.modifiedCount !== 1) {
+        throw AppError.conflict('Concurrent modification, please retry')
+      }
+
+      const result = await applyExtensionApproval({ booking, ext, session })
+      await session.commitTransaction()
+
+      await createNotification({
+        user: booking.renter,
+        type: 'extension.approved',
+        message: `Extension approved until ${result.extension.requestedEndDateTime.toISOString()}`,
+        dedupeKey: `extension.approved:${result.extension._id}`,
+      })
+      return result
+    } catch (err) {
+      try {
+        await session.abortTransaction()
+      } catch {
+        /* ignore */
+      }
+      lastError = err
+      if (isWriteConflict(err) && attempt < 2) continue
+      if (/Transaction numbers are only allowed|not supported.*transaction|replica set/i.test(err.message || '')) {
+        return approveExtensionSerialised(bookingId, ownerId)
+      }
+      throw err
+    } finally {
+      await session.endSession()
+    }
+  }
+  throw lastError || AppError.conflict('Could not approve extension, please retry')
 }
 
 async function rejectExtension(bookingId, ownerId) {
@@ -656,6 +744,46 @@ async function refreshOverdue() {
   return results
 }
 
+async function refreshUpcomingReminders(userId) {
+  const now = new Date()
+  const in24h = new Date(now.getTime() + 24 * 3600000)
+  const scope = userId ? { $or: [{ renter: userId }, { owner: userId }] } : {}
+
+  const [upcomingPickups, upcomingReturns] = await Promise.all([
+    Booking.find({
+      ...scope,
+      status: 'confirmed',
+      startDateTime: { $gt: now, $lte: in24h },
+    }).select('_id renter startDateTime'),
+    Booking.find({
+      ...scope,
+      status: 'active',
+      endDateTime: { $gt: now, $lte: in24h },
+    }).select('_id renter endDateTime'),
+  ])
+
+  const created = []
+  for (const b of upcomingPickups) {
+    const n = await createNotification({
+      user: b.renter,
+      type: 'pickup.upcoming',
+      message: `Upcoming pickup within 24 hours (${b.startDateTime.toISOString()})`,
+      dedupeKey: `pickup.upcoming:${b._id}:renter`,
+    })
+    if (n) created.push(n)
+  }
+  for (const b of upcomingReturns) {
+    const n = await createNotification({
+      user: b.renter,
+      type: 'return.upcoming',
+      message: `Upcoming return within 24 hours (${b.endDateTime.toISOString()})`,
+      dedupeKey: `return.upcoming:${b._id}:renter`,
+    })
+    if (n) created.push(n)
+  }
+  return created
+}
+
 async function listOverdueForUser(userId) {
   await refreshOverdue()
   const overdue = await Booking.find({
@@ -710,13 +838,15 @@ async function getRecommendations(bookingId, userId) {
     scored.push({ item: c, priceDiff })
   }
   scored.sort((a, b) => a.priceDiff - b.priceDiff)
-  return scored.slice(0, 6).map(({ item: it }) => {
+  const recommended = scored.slice(0, 6).map(({ item: it }) => {
     const obj = it.toObject()
     delete obj.pickupAddress
     delete obj.nearbyLandmark
     delete obj.bookingVersion
     return obj
   })
+  const summaries = await reviewService.getItemRatingSummaries(recommended.map((item) => item._id))
+  return reviewService.attachItemRatingSummaries(recommended, summaries)
 }
 
 module.exports = {
@@ -736,6 +866,7 @@ module.exports = {
   rejectExtension,
   listExtensions,
   refreshOverdue,
+  refreshUpcomingReminders,
   listOverdueForUser,
   getRecommendations,
   BLOCKING_STATUSES,

@@ -1,4 +1,5 @@
 const bookingService = require('../services/bookingService')
+const reviewService = require('../services/reviewService')
 const asyncHandler = require('../utils/asyncHandler')
 
 const create = asyncHandler(async (req, res) => {
@@ -17,9 +18,10 @@ const create = asyncHandler(async (req, res) => {
 const list = asyncHandler(async (req, res) => {
   await bookingService.refreshOverdue().catch(() => {})
   const bookings = await bookingService.listBookingsForUser(req.userId, { status: req.query.status })
+  const reviewMap = await reviewService.getReviewMapForBookings(bookings)
   res.json({
     success: true,
-    data: { bookings: bookings.map((b) => bookingService.toBookingResponse(b, req.userId)) },
+    data: { bookings: bookings.map((b) => bookingService.toBookingResponse(b, req.userId, reviewMap.get(String(b._id)))) },
   })
 })
 
@@ -30,7 +32,8 @@ const overdue = asyncHandler(async (req, res) => {
 
 const getOne = asyncHandler(async (req, res) => {
   const booking = await bookingService.getBookingForUser(req.params.id, req.userId)
-  res.json({ success: true, data: { booking: bookingService.toBookingResponse(booking, req.userId) } })
+  const review = booking.status === 'completed' ? await reviewService.getReviewForBooking(booking._id) : null
+  res.json({ success: true, data: { booking: bookingService.toBookingResponse(booking, req.userId, review && reviewService.toPublicReview(review)) } })
 })
 
 const confirm = asyncHandler(async (req, res) => {

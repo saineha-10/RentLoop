@@ -127,4 +127,31 @@ describe('Items', () => {
     const res = await ownerAgent.delete(`/api/items/${item._id}`)
     expect(res.status).toBe(409)
   })
+
+  test('availability filter returns exact pagination.total and totalPages', async () => {
+    const { futureISO } = require('./helpers')
+    const ownerAgent = await makeAgent()
+    await registerUser(ownerAgent, { email: 'pageowner@example.com' })
+    const { item: item1 } = await createItem(ownerAgent, { title: 'Item 1' })
+    const { item: item2 } = await createItem(ownerAgent, { title: 'Item 2' })
+    const { item: item3 } = await createItem(ownerAgent, { title: 'Item 3' })
+
+    const renterAgent = await makeAgent()
+    await registerUser(renterAgent, { email: 'pagerenter@example.com' })
+
+    const from = futureISO(5)
+    const to = futureISO(8)
+    await renterAgent.post('/api/bookings').send({ itemId: item1._id, startDateTime: from, endDateTime: to })
+    await renterAgent.post('/api/bookings').send({ itemId: item2._id, startDateTime: from, endDateTime: to })
+
+    const pub = await makeAgent()
+    const res = await pub.get(
+      `/api/items?availableFrom=${encodeURIComponent(from)}&availableTo=${encodeURIComponent(to)}&limit=1&page=1`,
+    )
+    expect(res.status).toBe(200)
+    expect(res.body.data.items).toHaveLength(1)
+    expect(res.body.data.items[0]._id).toBe(item3._id)
+    expect(res.body.data.pagination.total).toBe(1)
+    expect(res.body.data.pagination.totalPages).toBe(1)
+  })
 })

@@ -1,4 +1,5 @@
 const userService = require('../services/userService')
+const authService = require('../services/authService')
 const asyncHandler = require('../utils/asyncHandler')
 const AppError = require('../utils/AppError')
 
@@ -13,4 +14,13 @@ const updateMe = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { user: profile } })
 })
 
-module.exports = { getMe, updateMe }
+const changePassword = asyncHandler(async (req, res) => {
+  await authService.changePassword(req.userId, {
+    currentPassword: req.body.currentPassword,
+    newPassword: req.body.newPassword,
+  })
+  authService.clearCookie(res)
+  res.json({ success: true, data: { message: 'Password updated. Please log in again.' } })
+})
+
+module.exports = { getMe, updateMe, changePassword }

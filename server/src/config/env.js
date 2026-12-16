@@ -31,6 +31,16 @@ const cloudinary = {
 }
 cloudinary.configured = Boolean(cloudinary.cloudName && cloudinary.apiKey && cloudinary.apiSecret)
 
+const smtp = {
+  host: process.env.SMTP_HOST || null,
+  port: Number(process.env.SMTP_PORT || 587),
+  secure: process.env.SMTP_SECURE === 'true',
+  user: process.env.SMTP_USER || null,
+  pass: process.env.SMTP_PASS || null,
+  from: process.env.SMTP_FROM || process.env.SMTP_USER || null,
+}
+smtp.configured = Boolean(smtp.host && smtp.user && smtp.pass)
+
 module.exports = {
   nodeEnv,
   isProduction,
@@ -41,5 +51,6 @@ module.exports = {
   jwtSecret: process.env.JWT_SECRET || 'rentloop-dev-secret-change-me',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
   cloudinary,
+  smtp,
   validateEnv,
 }

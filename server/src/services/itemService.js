@@ -2,6 +2,7 @@ const Item = require('../models/Item')
 const Booking = require('../models/Booking')
 const { hasConflict } = require('./availabilityService')
 const { haversineKm } = require('./nearbyService')
+const reviewService = require('./reviewService')
 const AppError = require('../utils/AppError')
 
 const PUBLIC_FIELDS = '-pickupAddress -nearbyLandmark'
@@ -46,6 +47,23 @@ async function listItems({
   if (sort === 'priceAsc') sortObj = { pricePerHourPaise: 1 }
   if (sort === 'priceDesc') sortObj = { pricePerHourPaise: -1 }
 
+  // Filter unavailable items at the DB query level so pagination.total and
+  // totalPages remain exact when availableFrom/availableTo are provided.
+  if (availableFrom && availableTo) {
+    const from = new Date(availableFrom)
+    const to = new Date(availableTo)
+    if (!Number.isNaN(from.getTime()) && !Number.isNaN(to.getTime()) && to > from) {
+      const conflictingIds = await Booking.distinct('item', {
+        status: { $in: ['pending', 'confirmed', 'active'] },
+        startDateTime: { $lt: to },
+        endDateTime: { $gt: from },
+      })
+      if (conflictingIds.length > 0) {
+        filter._id = { $nin: conflictingIds }
+      }
+    }
+  }
+
   const pageNum = Math.max(1, Number(page) || 1)
   const limitNum = Math.min(100, Math.max(1, Number(limit) || 12))
 
@@ -53,18 +71,9 @@ async function listItems({
   const total = await Item.countDocuments(filter)
   const docs = await query.skip((pageNum - 1) * limitNum).limit(limitNum)
 
-  let items = docs.map((d) => toPublicItem(d))
-
-  if (availableFrom && availableTo) {
-    const from = new Date(availableFrom)
-    const to = new Date(availableTo)
-    if (!Number.isNaN(from.getTime()) && !Number.isNaN(to.getTime()) && to > from) {
-      const checks = await Promise.all(
-        items.map(async (it) => !(await hasConflict(it._id, from, to))),
-      )
-      items = items.filter((_, i) => checks[i])
-    }
-  }
+  const plainItems = docs.map((d) => toPublicItem(d))
+  const summaries = await reviewService.getItemRatingSummaries(plainItems.map((item) => item._id))
+  const items = reviewService.attachItemRatingSummaries(plainItems, summaries)
 
   return {
     items,
@@ -84,24 +93,84 @@ async function getItemById(id, { requesterId } = {}) {
   const includePrivate = Boolean(
     requesterId && String(ownerId) === String(requesterId),
   )
-  return toPublicItem(item, { includePrivate })
+  const [itemRatingSummary, ownerRatingSummary] = await Promise.all([
+    reviewService.getItemRatingSummary(item._id),
+    reviewService.getOwnerRatingSummary(ownerId),
+  ])
+  const publicItem = toPublicItem(item, { includePrivate })
+  publicItem.ratingSummary = itemRatingSummary
+  if (publicItem.owner && typeof publicItem.owner === 'object') {
+    publicItem.owner.ratingSummary = ownerRatingSummary
+  }
+  return publicItem
 }
 
-async function listNearby({ lat, lng, radiusKm = 10 }) {
-  const items = await Item.find({ isAvailable: true }).select(PUBLIC_FIELDS)
-  const results = []
+async function listNearby({
+  lat,
+  lng,
+  radiusKm = 10,
+  category,
+  availableFrom,
+  availableTo,
+  page = 1,
+  limit = 12,
+}) {
+  const latNum = Number(lat)
+  const lngNum = Number(lng)
+  const radiusNum = Number(radiusKm)
+  if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90 || !Number.isFinite(lngNum) || lngNum < -180 || lngNum > 180) {
+    throw AppError.badRequest('Valid latitude and longitude are required')
+  }
+
+  const filter = { isAvailable: true }
+  if (category) filter.category = new RegExp(String(category).trim(), 'i')
+  if (availableFrom && availableTo) {
+    const from = new Date(availableFrom)
+    const to = new Date(availableTo)
+    if (!Number.isNaN(from.getTime()) && !Number.isNaN(to.getTime()) && to > from) {
+      const conflictingIds = await Booking.distinct('item', {
+        status: { $in: ['pending', 'confirmed', 'active'] },
+        startDateTime: { $lt: to },
+        endDateTime: { $gt: from },
+      })
+      if (conflictingIds.length > 0) {
+        filter._id = { $nin: conflictingIds }
+      }
+    }
+  }
+
+  const items = await Item.find(filter).select(PUBLIC_FIELDS)
+  const matches = []
   for (const item of items) {
     const c = item.coordinates
     if (!c || c.lat == null || c.lng == null) continue
-    const distanceKm = haversineKm(Number(lat), Number(lng), Number(c.lat), Number(c.lng))
-    if (distanceKm <= Number(radiusKm)) {
+    const distanceKm = haversineKm(latNum, lngNum, Number(c.lat), Number(c.lng))
+    if (distanceKm <= radiusNum) {
       const obj = toPublicItem(item)
+      delete obj.coordinates
       obj.distanceKm = Number(distanceKm.toFixed(3))
-      results.push(obj)
+      matches.push(obj)
     }
   }
-  results.sort((a, b) => a.distanceKm - b.distanceKm)
-  return results
+  matches.sort((a, b) => a.distanceKm - b.distanceKm)
+
+  const pageNum = Math.max(1, Number(page) || 1)
+  const limitNum = Math.min(100, Math.max(1, Number(limit) || 12))
+  const total = matches.length
+  const totalPages = Math.max(1, Math.ceil(total / limitNum))
+  const pagedWithoutRatings = matches.slice((pageNum - 1) * limitNum, pageNum * limitNum)
+  const summaries = await reviewService.getItemRatingSummaries(pagedWithoutRatings.map((item) => item._id))
+  const paged = reviewService.attachItemRatingSummaries(pagedWithoutRatings, summaries)
+
+  return {
+    items: paged,
+    pagination: {
+      page: pageNum,
+      limit: limitNum,
+      total,
+      totalPages,
+    },
+  }
 }
 
 const ITEM_FIELDS = [
@@ -132,7 +201,7 @@ async function createItem(ownerId, body) {
   const data = pickItemFields(body)
   data.owner = ownerId
   const item = await Item.create(data)
-  return toPublicItem(item, { includePrivate: true })
+  return { ...toPublicItem(item, { includePrivate: true }), ratingSummary: reviewService.emptyRatingSummary() }
 }
 
 async function updateItem(ownerId, id, body) {
@@ -152,7 +221,8 @@ async function updateItem(ownerId, id, body) {
         .catch(() => {})
     }
   }
-  return toPublicItem(updated, { includePrivate: true })
+  const ratingSummary = await reviewService.getItemRatingSummary(updated._id)
+  return { ...toPublicItem(updated, { includePrivate: true }), ratingSummary }
 }
 
 async function deleteItem(ownerId, id) {

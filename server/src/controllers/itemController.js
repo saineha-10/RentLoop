@@ -19,12 +19,17 @@ const listItems = asyncHandler(async (req, res) => {
 })
 
 const nearby = asyncHandler(async (req, res) => {
-  const items = await itemService.listNearby({
+  const result = await itemService.listNearby({
     lat: req.query.lat,
     lng: req.query.lng,
     radiusKm: req.query.radiusKm || 10,
+    category: req.query.category,
+    availableFrom: req.query.availableFrom,
+    availableTo: req.query.availableTo,
+    page: req.query.page,
+    limit: req.query.limit,
   })
-  res.json({ success: true, data: { items } })
+  res.json({ success: true, data: result })
 })
 
 const getItem = asyncHandler(async (req, res) => {

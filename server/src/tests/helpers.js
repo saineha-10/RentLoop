@@ -7,6 +7,7 @@ const Item = require('../models/Item')
 const Booking = require('../models/Booking')
 const ExtensionRequest = require('../models/ExtensionRequest')
 const Notification = require('../models/Notification')
+const Review = require('../models/Review')
 
 let replSet = null
 
@@ -32,6 +33,7 @@ async function clearDB() {
     Booking.deleteMany({}),
     ExtensionRequest.deleteMany({}),
     Notification.deleteMany({}),
+    Review.deleteMany({}),
   ])
 }
 
@@ -76,14 +78,15 @@ function csrfHeader() {
   return {}
 }
 
-async function registerUser(agent, { name = 'Alice', email, password = 'password123' } = {}) {
+async function registerUser(agent, { name = 'Alice', email, password = 'Password123!', phoneNumber } = {}) {
   const suffix = Math.random().toString(36).slice(2, 8)
   const payload = { name, email: email || `user${suffix}@example.com`, password }
+  if (phoneNumber !== undefined) payload.phoneNumber = phoneNumber
   const res = await agent.post('/api/auth/register').send(payload)
   return { res, user: res.body?.data?.user, payload }
 }
 
-async function loginUser(email, password = 'password123') {
+async function loginUser(email, password = 'Password123!') {
   const agent = await makeAgent()
   const res = await agent.post('/api/auth/login').send({ email, password })
   return { agent, res }

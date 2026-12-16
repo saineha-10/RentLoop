@@ -105,7 +105,9 @@ export default function Login() {
           <Link to="/register" className="font-semibold text-sage-700 hover:underline">Register</Link>
         </p>
         <p className="mt-2 text-center text-xs text-muted">
-          Forgot your password? Password reset arrives in Phase 2 of the redesign.
+          <Link to="/forgot-password" className="font-semibold text-sage-700 hover:underline">
+            Forgot your password?
+          </Link>
         </p>
       </div>
       <p className="mt-4 flex items-center justify-center gap-2 text-xs text-muted">

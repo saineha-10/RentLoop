@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { MapPin, Navigation } from 'lucide-react'
 import { formatPaise } from '../utils/date.js'
 import StatusBadge from './StatusBadge.jsx'
+import { RatingSummary } from './RatingStars.jsx'
 
 export default function ItemCard({ item }) {
   const pricePerDay = item.pricePerDayPaise
@@ -53,6 +54,7 @@ export default function ItemCard({ item }) {
             {item.category ? ` · ${item.category}` : ''}
           </span>
         </p>
+        <RatingSummary summary={item.ratingSummary} className="pt-0.5" />
         <div className="mt-auto flex items-baseline flex-wrap gap-x-2 pt-1">
           <span className="text-base font-extrabold text-sage-700">{formatPaise(pricePerDay)}</span>
           <span className="text-xs text-muted">/ day</span>

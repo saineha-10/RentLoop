@@ -27,6 +27,9 @@ const userSchema = new mongoose.Schema(
     userId: { type: String, unique: true, default: generateUserId },
     phoneNumber: { type: String, trim: true },
     phoneVerified: { type: Boolean, default: false },
+    resetPasswordTokenHash: { type: String, select: false },
+    resetPasswordExpiresAt: { type: Date, select: false },
+    tokenVersion: { type: Number, default: 0 },
   },
   { timestamps: true },
 )
@@ -34,6 +37,8 @@ const userSchema = new mongoose.Schema(
 userSchema.methods.toPublic = function toPublic() {
   const obj = this.toObject()
   delete obj.passwordHash
+  delete obj.resetPasswordTokenHash
+  delete obj.resetPasswordExpiresAt
   return obj
 }
 

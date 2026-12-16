@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
 import { CalendarClock, ClipboardList, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-react'
 import { bookingApi, itemApi, analyticsApi } from '../api/endpoints.js'
@@ -9,8 +9,11 @@ import StatusBadge from '../components/StatusBadge.jsx'
 import Avatar from '../components/Avatar.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import ImageUploader from '../components/ImageUploader.jsx'
-import { SkeletonRow } from '../components/Skeleton.jsx'
+import LocationPicker from '../components/LocationPicker.jsx'
+import { SkeletonRow, Spinner } from '../components/Skeleton.jsx'
 import { formatDateTime, formatPaise } from '../utils/date.js'
+
+const OwnerAnalytics = lazy(() => import('../components/OwnerAnalytics.jsx'))
 
 const TABS = [
   'My Profile',
@@ -88,9 +91,11 @@ function durationLabel(booking) {
   return `${days}d`
 }
 
-function BookingRow({ booking, mine }) {
+function BookingRow({ booking, mine, viewerId }) {
   const item = typeof booking.item === 'object' ? booking.item : null
   const image = item?.images?.[0]
+  const renterId = typeof booking.renter === 'object' ? booking.renter?._id : booking.renter
+  const canManageReview = booking.status === 'completed' && renterId === viewerId && (booking.reviewEligible || booking.review)
   return (
     <li className="flex items-center gap-3 rounded-card border border-border-soft bg-white p-3 shadow-soft transition hover:shadow-lift">
       {image ? (
@@ -113,17 +118,16 @@ function BookingRow({ booking, mine }) {
       <div className="flex shrink-0 flex-col items-end gap-1.5">
         <StatusBadge status={booking.status} />
         <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{mine ? 'Mine' : 'Incoming'}</span>
+        {canManageReview && (
+          <Link
+            to={`/bookings/${booking._id}#review`}
+            className="rounded-full bg-sage-50 px-2.5 py-1 text-[11px] font-bold text-sage-700 transition hover:bg-sage-100"
+          >
+            {booking.review ? 'Edit review' : 'Write review'}
+          </Link>
+        )}
       </div>
     </li>
-  )
-}
-
-function StatCard({ label, value }) {
-  return (
-    <div className="rounded-card border border-border-soft bg-cream p-3.5">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</p>
-      <p className="mt-0.5 text-lg font-extrabold text-forest">{value}</p>
-    </div>
   )
 }
 
@@ -459,7 +463,7 @@ export default function Dashboard() {
               {myBookings.length === 0 && (
                 <li><EmptyState icon={CalendarClock} title="No bookings yet" message="When you rent something, it will show up here with dates, price and status." /></li>
               )}
-              {myBookings.map((b) => <BookingRow key={b._id} booking={b} mine />)}
+              {myBookings.map((b) => <BookingRow key={b._id} booking={b} mine viewerId={user?._id} />)}
             </ul>
           )}
 
@@ -468,7 +472,7 @@ export default function Dashboard() {
               {incoming.length === 0 && (
                 <li><EmptyState icon={ClipboardList} title="No incoming requests" message="Booking requests for your listings will appear here for you to accept or reject." /></li>
               )}
-              {incoming.map((b) => <BookingRow key={b._id} booking={b} mine={false} />)}
+              {incoming.map((b) => <BookingRow key={b._id} booking={b} mine={false} viewerId={user?._id} />)}
             </ul>
           )}
 
@@ -492,7 +496,7 @@ export default function Dashboard() {
               )}
               <ul className="space-y-2">
                 {active.length === 0 && <li className="text-sm text-muted">No active rentals.</li>}
-                {active.map((b) => <BookingRow key={b._id} booking={b} mine={false} />)}
+                {active.map((b) => <BookingRow key={b._id} booking={b} mine={false} viewerId={user?._id} />)}
               </ul>
             </div>
           )}
@@ -500,7 +504,7 @@ export default function Dashboard() {
           {tab === 'Completed Rentals' && (
             <ul className="space-y-2">
               {completed.length === 0 && <li className="text-sm text-muted">No completed rentals yet.</li>}
-              {completed.map((b) => <BookingRow key={b._id} booking={b} mine={false} />)}
+              {completed.map((b) => <BookingRow key={b._id} booking={b} mine={false} viewerId={user?._id} />)}
             </ul>
           )}
 
@@ -529,36 +533,23 @@ export default function Dashboard() {
           )}
 
           {tab === 'Analytics' && (
-            <div className="space-y-3 text-sm">
-              {analytics ? (
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  <StatCard label="Listings" value={analytics.totalListings ?? items.length} />
-                  <StatCard label="Bookings" value={analytics.totalBookings ?? bookings.length} />
-                  <StatCard label="Active" value={analytics.activeRentals ?? active.length} />
-                  <StatCard label="Completed" value={analytics.completedRentals ?? completed.length} />
-                  <StatCard label="Est. earnings" value={formatPaise(analytics.estimatedEarningsPaise ?? 0)} />
-                  <StatCard label="Overdue" value={analytics.overdueCount ?? overdue.length} />
-                  {analytics.monthlyRevenue?.length > 0 && (
-                    <div className="col-span-2 rounded-card border border-border-soft bg-cream p-3.5">
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Monthly revenue</p>
-                      {analytics.monthlyRevenue.map((m) => (
-                        <p key={m.month || m._id} className="text-sm text-forest">{m.month || m._id}: {formatPaise(m.revenuePaise ?? m.totalPaise ?? 0)}</p>
-                      ))}
-                    </div>
-                  )}
-                  {analytics.topItems?.length > 0 && (
-                    <div className="col-span-2 rounded-card border border-border-soft bg-cream p-3.5">
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Most rented</p>
-                      {analytics.topItems.map((t) => (
-                        <p key={t.itemId || t._id} className="text-sm text-forest">{t.title || t.itemId}: {t.count} bookings</p>
-                      ))}
-                    </div>
-                  )}
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted">
+                  <Spinner /> Loading analytics…
                 </div>
-              ) : (
-                <p className="text-muted">Analytics unavailable for now.</p>
-              )}
-            </div>
+              }
+            >
+              <OwnerAnalytics
+                initialData={analytics}
+                fallbackCounts={{
+                  listings: items.length,
+                  active: active.length,
+                  completed: completed.length,
+                  overdue: overdue.length,
+                }}
+              />
+            </Suspense>
           )}
         </div>
       )}
@@ -614,25 +605,39 @@ export default function Dashboard() {
           </FormSection>
 
           <FormSection title="Pickup location">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-forest">Latitude</span>
-                <input type="number" step="any" placeholder="12.9716" value={form.lat} onChange={(e) => setForm({ ...form, lat: e.target.value })} className={inputCls} />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-forest">Longitude</span>
-                <input type="number" step="any" placeholder="77.5946" value={form.lng} onChange={(e) => setForm({ ...form, lng: e.target.value })} className={inputCls} />
-              </label>
+            <div>
+              <span className="mb-1.5 block font-semibold text-forest">
+                Map area <span className="font-normal text-muted">(for nearby search)</span>
+              </span>
+              <LocationPicker
+                showManualCoords
+                value={
+                  form.lat !== '' && form.lng !== ''
+                    ? { label: form.location || 'Selected area', lat: form.lat, lng: form.lng }
+                    : null
+                }
+                onChange={(loc) => {
+                  if (!loc) {
+                    setForm((f) => ({ ...f, lat: '', lng: '' }))
+                  } else {
+                    setForm((f) => ({
+                      ...f,
+                      lat: loc.lat,
+                      lng: loc.lng,
+                      location: f.location || loc.label,
+                    }))
+                  }
+                }}
+              />
             </div>
             <label className="block">
               <span className="mb-1 block font-semibold text-forest">Pickup address</span>
-              <input placeholder="Shown to the renter after booking" value={form.pickupAddress} onChange={(e) => setForm({ ...form, pickupAddress: e.target.value })} className={inputCls} />
+              <input placeholder="Shown to the renter after booking is confirmed" value={form.pickupAddress} onChange={(e) => setForm({ ...form, pickupAddress: e.target.value })} className={inputCls} />
             </label>
             <label className="block">
               <span className="mb-1 block font-semibold text-forest">Nearby landmark</span>
               <input placeholder="e.g. opposite City Mall" value={form.nearbyLandmark} onChange={(e) => setForm({ ...form, nearbyLandmark: e.target.value })} className={inputCls} />
             </label>
-            <p className="text-xs text-muted">Address lookup replaces manual coordinates in Phase 3.</p>
           </FormSection>
 
           <FormSection title="Pricing &amp; availability">

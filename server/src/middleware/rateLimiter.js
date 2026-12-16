@@ -36,4 +36,12 @@ const uploadLimiter = rateLimit({
   message: { success: false, error: { code: 'TOO_MANY_REQUESTS', message: 'Too many upload attempts, please try again later' } },
 })
 
-module.exports = { globalLimiter, authLimiter, verifyLimiter, uploadLimiter }
+const locationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isTest ? 10000 : 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: { code: 'TOO_MANY_REQUESTS', message: 'Too many location lookups, please wait a moment' } },
+})
+
+module.exports = { globalLimiter, authLimiter, verifyLimiter, uploadLimiter, locationLimiter }

@@ -3,7 +3,7 @@ const config = require('../config/env')
 
 function signToken(user) {
   return jwt.sign(
-    { sub: String(user._id), email: user.email },
+    { sub: String(user._id), email: user.email, tv: user.tokenVersion ?? 0 },
     config.jwtSecret,
     { expiresIn: '2h', issuer: 'rentloop', audience: 'rentloop-api' },
   )
